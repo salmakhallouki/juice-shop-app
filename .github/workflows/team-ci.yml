@@ -1,0 +1,31 @@
+
+name: Team DevSecOps CI
+
+on:
+  pull_request:
+    branches: [group/develop]
+
+permissions:
+  contents: read
+
+jobs:
+  test-server:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Recuperer le code
+        uses: actions/checkout@v7
+
+      - name: Installer Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Installer les dependances
+        run: npm install
+
+      - name: Tester le serveur
+        run: npm run test:server
+
+      - name: Construire Juice Shop
+        run: npm run build
