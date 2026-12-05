@@ -1,0 +1,1 @@
+{global: {scrape_interval: 15s}, alerting: {alertmanagers: [{static_configs: [{targets: ["localhost:9093"]}]}]}, rule_files: ["/home/iraoui/test-dev15/alert-rules.yml"], scrape_configs: [{job_name: juice-shop, static_configs: [{targets: ["localhost:3000"]}]}]}
