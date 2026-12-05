@@ -1,0 +1,1 @@
+{server: {http_listen_port: 9080, grpc_listen_port: 0}, positions: {filename: "/home/iraoui/test-dev14/promtail-positions.yaml"}, clients: [{url: "http://localhost:3100/loki/api/v1/push"}], scrape_configs: [{job_name: juice-shop, static_configs: [{targets: [localhost], labels: {job: juice-shop, app: juiceshop, __path__: "/home/iraoui/test-dev02/juice-shop-app/logs/*"}}]}]}
