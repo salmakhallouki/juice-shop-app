@@ -1,0 +1,1 @@
+{groups: [{name: juice-shop, rules: [{alert: JuiceShopDown, expr: "up{job=\"juice-shop\"} == 0", for: 1m, labels: {severity: critical}, annotations: {summary: "Juice Shop is down", description: "Juice Shop target localhost:3000 is down for more than 1 minute"}}]}]}
