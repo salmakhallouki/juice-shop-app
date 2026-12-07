@@ -13,10 +13,11 @@ Collecter des métriques techniques pour surveiller le fonctionnement de OWASP J
 ## 1. Vérification des métriques exposées
 Juice Shop démarré avec `npm start`, puis :
 curl -s http://localhost:3000/metrics | head -20
+Résultat : métriques réelles, par exemple juiceshop_llm_input_tokens_total 0, juiceshop_llm_output_tokens_total 0, file_uploads_count.
 
 ## 2. Installation de Prometheus
 Version v3.16.0, vérifiée via l'API GitHub.
-Commandes : curl -LO 
+Commandes : curl -LO https://github.com/prometheus/prometheus/releases/download/v3.16.0/prometheus-3.16.0.linux-amd64.tar.gz
 Puis : tar -xzf prometheus-3.16.0.linux-amd64.tar.gz
 Puis : mv prometheus-3.16.0.linux-amd64/prometheus prometheus-3.16.0.linux-amd64/promtool ~/bin/
 Puis : prometheus --version
