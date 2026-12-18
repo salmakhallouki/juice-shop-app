@@ -1,0 +1,256 @@
+# Candidate: add on a separate branch; do not replace existing workflows yet.
+name: Team DevSecOps CI-CD v2
+
+on:
+  pull_request:
+    branches: [group/develop]
+  push:
+    branches: [group/develop]
+    paths-ignore:
+      - 'juice-shop/values.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: team-devsecops-v2-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_OPTIONS: --max_old_space_size=4096
+  IMAGE: ghcr.io/salmakhallouki/juice-shop-app
+
+jobs:
+  quality:
+    name: Quality, build and test coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020
+        with:
+          node-version: '24'
+      - name: Install dependencies
+        run: npm install
+      - name: Lint
+        run: npm run lint
+      - name: Compile frontend and backend
+        run: npm run build
+      - name: Frontend, server and API tests
+        run: npm run test:coverage
+        env:
+          NODE_ENV: test
+      - name: Save coverage
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-coverage
+          path: |
+            coverage/
+            frontend/coverage/
+          if-no-files-found: warn
+          retention-days: 7
+
+  helm:
+    name: Validate Helm chart
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.18.4
+      - run: |
+          helm lint juice-shop
+          helm template juice-shop juice-shop > /tmp/juice-shop-rendered.yaml
+
+  image_and_security:
+    name: Build once, smoke test, Trivy and ZAP
+    needs: [quality, helm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Install Podman and Trivy
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+          wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor | sudo tee /usr/share/keyrings/trivy.gpg > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb generic main" | sudo tee /etc/apt/sources.list.d/trivy.list
+          sudo apt-get update
+          sudo apt-get install -y trivy=0.77.0
+
+      - name: Build the image
+        run: |
+          podman build --build-arg BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --build-arg VCS_REF="${GITHUB_SHA}" -t localhost/juice-shop:ci .
+          podman save --format docker-archive -o "$RUNNER_TEMP/juice-shop.tar" localhost/juice-shop:ci
+
+      - name: Scan exactly the built image
+        run: |
+          mkdir -p security-reports
+          # Juice Shop is intentionally vulnerable: report findings without blocking on severity.
+          trivy image --input "$RUNNER_TEMP/juice-shop.tar" --scanners vuln \
+            --exit-code 0 --format json --output security-reports/trivy.json
+          test -s security-reports/trivy.json
+
+      - name: Smoke test
+        run: |
+          podman network create security-lab
+          podman run -d --name juice-shop-security --network security-lab \
+            -p 127.0.0.1:3000:3000 localhost/juice-shop:ci
+          for i in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:3000/ > /dev/null; then exit 0; fi
+            sleep 5
+          done
+          podman logs juice-shop-security
+          exit 1
+
+      - name: ZAP baseline on the same isolated image
+        run: |
+          mkdir -p security-reports/zap
+          podman pull ghcr.io/zaproxy/zaproxy:stable
+          result=0
+          podman run --rm --network security-lab \
+            --userns=keep-id:uid=1000,gid=1000 --user zap \
+            -v "$PWD/security-reports/zap:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable zap-baseline.py \
+            -t http://juice-shop-security:3000 -r rapport-zap.html -J rapport-zap.json || result=$?
+          # Preserve Hajar's policy: 0 = success, 2 = warnings; fail otherwise.
+          if [ "$result" -ne 0 ] && [ "$result" -ne 2 ]; then exit "$result"; fi
+          test -s security-reports/zap/rapport-zap.html
+          test -s security-reports/zap/rapport-zap.json
+
+      - name: Save security reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: security-reports
+          path: security-reports/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Transfer verified image to publication job
+        if: github.event_name == 'push' && github.ref == 'refs/heads/group/develop'
+        uses: actions/upload-artifact@v7
+        with:
+          name: validated-image
+          path: ${{ runner.temp }}/juice-shop.tar
+          compression-level: 0
+          retention-days: 1
+
+      - name: Cleanup
+        if: always()
+        run: |
+          podman rm -f juice-shop-security || true
+          podman network rm security-lab || true
+
+  publish:
+    name: Publish tested image to GHCR
+    needs: image_and_security
+
+    # Opt-in: no package writes until the team sets ENABLE_IMAGE_PUBLISH=true.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/group/develop' && vars.ENABLE_IMAGE_PUBLISH == 'true'
+
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: validated-image
+          path: ${{ runner.temp }}/validated
+
+      - name: Install Podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+
+      - name: Push previously tested image, without rebuilding
+        id: push
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          podman load -i "$RUNNER_TEMP/validated/juice-shop.tar"
+          podman tag localhost/juice-shop:ci "$IMAGE:$GITHUB_SHA"
+          printf '%s' "$GHCR_TOKEN" | podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          podman push --digestfile "$RUNNER_TEMP/image-digest" "$IMAGE:$GITHUB_SHA"
+          digest="$(cat "$RUNNER_TEMP/image-digest")"
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf 'Published: %s:%s (%s)\n' "$IMAGE" "$GITHUB_SHA" "$digest" >> "$GITHUB_STEP_SUMMARY"
+          podman logout ghcr.io
+
+  propose_deployment:
+    name: Propose GitOps deployment
+    needs: publish
+
+    # Opt-in: opens a reviewed PR; never writes directly to group/develop.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/group/develop' && vars.ENABLE_GITOPS_PROMOTION == 'true'
+
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: group/develop
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.18.4
+
+      - name: Prepare a reviewed image promotion
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_DIGEST: ${{ needs.publish.outputs.digest }}
+        run: |
+          # Avoid proposing a stale image against a newer source commit.
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+          path = Path("juice-shop/values.yaml")
+          source = path.read_text()
+          start = re.search(r"(?m)^image:\s*$", source)
+          if not start:
+              raise SystemExit("Missing image section")
+          # Bound section at the next non-indented YAML key, preserving comments.
+          stop = re.search(r"(?m)^[A-Za-z][\w-]*:", source[start.end():])
+          offset = start.end() + stop.start() if stop else len(source)
+          block = source[start.start():offset]
+          block, nrepo = re.subn(r"(?m)^(  repository:).*$", r"\1 " + os.environ["IMAGE"], block)
+          block, ntag = re.subn(r"(?m)^(  tag:).*$", r'\1 "' + os.environ["GITHUB_SHA"] + '"', block)
+          if (nrepo, ntag) != (1, 1):
+              raise SystemExit("Unexpected Helm values structure")
+          path.write_text(source[:start.start()] + block + source[offset:])
+          PY
+          helm lint juice-shop
+          helm template juice-shop juice-shop > /tmp/juice-shop-rendered.yaml
+          git diff --check
+          git diff -- juice-shop/values.yaml
+          if git diff --quiet -- juice-shop/values.yaml; then exit 0; fi
+          branch="release/juice-shop-$GITHUB_SHA"
+          git switch -c "$branch"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add juice-shop/values.yaml
+          git commit -m "chore(gitops): promote Juice Shop $GITHUB_SHA"
+          git push origin "HEAD:refs/heads/$branch"
+          gh pr create --base group/develop --head "$branch" \
+            --title "GitOps: promote Juice Shop $GITHUB_SHA" \
+            --body "Validated image: $IMAGE:$GITHUB_SHA ($IMAGE_DIGEST). Review, confirm registry visibility/access, then merge and synchronize ArgoCD."
