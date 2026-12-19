@@ -4,10 +4,6 @@ on:
   push:
     branches:
       - feature/security-testing-group
-      - group/develop
-  pull_request:
-    branches:
-      - group/develop
   workflow_dispatch:
 
 permissions:
