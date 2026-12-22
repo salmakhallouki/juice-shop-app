@@ -1,13 +1,16 @@
 version: "3.8"
+
 services:
   juice-shop:
-    image: docker.io/bkimminich/juice-shop:latest
-    container_name: juice-shop-container
-    network_mode: host
-    environment:
-      - NODE_ENV=unsafe
+    image: localhost/juice-shop-app:local
+    container_name: juice-shop-group
+
+    ports:
+      - "127.0.0.1:8084:3000"
+
     volumes:
       - juice-data:/juice-shop/data
+
     restart: unless-stopped
 
 volumes:
